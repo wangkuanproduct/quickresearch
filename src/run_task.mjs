@@ -2,14 +2,17 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { collectBrowserEvidence } from "./lib/browser-collector.mjs";
-import { analyzeResearchEvidence } from "./lib/research-evidence.mjs";
-import { synthesizeResearch } from "./lib/llm-synthesis.mjs";
+import { extractByDimension } from "./lib/research-evidence.mjs";
+import { DIMENSIONS } from "./lib/dimensions.mjs";
+import { buildSourceIndex, annotateWithSources, analyzeCompetitors } from "./lib/competitor-analysis.mjs";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
 const promptIndex = process.argv.indexOf("--prompt");
 const prompt = promptIndex >= 0 ? process.argv[promptIndex + 1] : "调研 Kimi Work、豆包工作、WorkBuddy、千问办公";
 const sourcesJsonIndex = process.argv.indexOf("--sources-json");
 const selectedSources = sourcesJsonIndex >= 0 ? JSON.parse(process.argv[sourcesJsonIndex + 1]) : [];
+const dimensionsIndex = process.argv.indexOf("--dimensions");
+const selectedDimensions = dimensionsIndex >= 0 ? JSON.parse(process.argv[dimensionsIndex + 1]) : null;
 const outputRootIndex = process.argv.indexOf("--output-root");
 const outputRoot = outputRootIndex >= 0 ? path.resolve(process.argv[outputRootIndex + 1]) : path.join(rootDir, "outputs");
 const taskIdIndex = process.argv.indexOf("--task-id");
@@ -53,14 +56,23 @@ try {
   });
   if (customResearch) {
     const pages = evidence.products.flatMap((product) => product.sources);
-    evidence.mode = "research";
-    evidence.research = analyzeResearchEvidence(prompt, pages);
-    emit("task.synthesizing", { configured: Boolean(process.env.QUICKRESEARCH_LLM_API_KEY) });
+    evidence.mode = "competitor";
+    evidence.selectedDimensions = selectedDimensions ?? DIMENSIONS.map((d) => d.key);
+    const dimEvidence = extractByDimension(evidence.products, evidence.selectedDimensions);
+    const { sources, byUrl } = buildSourceIndex(dimEvidence);
+    evidence.dimensionEvidence = annotateWithSources(dimEvidence, byUrl);
+    evidence.sourceIndex = sources;
+    const llmConfig = {
+      baseUrl: process.env.QUICKRESEARCH_LLM_BASE_URL || "",
+      model: process.env.QUICKRESEARCH_LLM_MODEL || "",
+      apiKey: process.env.QUICKRESEARCH_LLM_API_KEY || ""
+    };
     try {
-      evidence.research.synthesis = await synthesizeResearch(evidence.research);
+      evidence.synthesis = await analyzeCompetitors({ prompt, dimEvidence: evidence.dimensionEvidence, config: llmConfig });
+      emit("analysis.completed", { status: evidence.synthesis.status, findingCount: evidence.synthesis.findings?.length ?? 0 });
     } catch (error) {
-      evidence.research.synthesis = { status: "failed", message: error.message, findings: [], conflicts: [] };
-      emit("task.log", { message: `语义总结失败，已保留原始证据输出：${error.message}` });
+      evidence.synthesis = { status: "failed", message: error.message, summary: "", findings: [], conflicts: [], guardrail: "分析结论生成失败，报告仅为证据对比表" };
+      emit("analysis.failed", { message: error.message });
     }
     for (const page of pages) delete page.text;
   }
@@ -79,10 +91,10 @@ try {
     passed: failedSources.length === 0,
     limitations: [
       "仅验证公开网页，不包含登录、验证码和 Cookie 复用",
-      "未验证 Pages、Numbers、Excel、Word 等原生应用控制",
-      evidence.research?.synthesis?.status === "completed"
-        ? "模型总结仅使用已采集证据，引用已校验；仍需人工判断来源可靠性与适用范围"
-        : "未启用或未完成模型总结，报告回退为原文证据摘录"
+      "证据按维度抽取自网页原文，需结合页面上下文复核",
+      evidence.synthesis?.status === "completed"
+        ? "分析结论由模型根据已抽取证据生成，每条结论挂 [Sx] 来源引用，需结合报告原文复核"
+        : "未取得有效分析结论，本报告为规则证据对比表"
     ]
   };
   const evidencePath = path.join(taskDir, "evidence.json");
@@ -90,9 +102,13 @@ try {
   emit("task.collected", { failedSourceCount: failedSources.length });
   emit("task.generating");
   await runBuilder(evidencePath);
-  const artifacts = [
-    { label: customResearch ? "研究证据底稿" : "竞品能力对比", path: path.join(taskDir, customResearch ? "研究证据底稿.xlsx" : "QuickResearch能力对比.xlsx"), kind: "xlsx" },
-    { label: customResearch ? "带引用研究报告" : "技术验证报告", path: path.join(taskDir, customResearch ? "研究报告.md" : "技术验证报告.md"), kind: "markdown" },
+  const artifacts = customResearch ? [
+    { label: "竞品对比表", path: path.join(taskDir, "竞品对比表.xlsx"), kind: "xlsx" },
+    { label: "竞品调研分析报告", path: path.join(taskDir, "竞品调研分析报告.docx"), kind: "docx" },
+    { label: "结构化证据", path: evidencePath, kind: "json" }
+  ] : [
+    { label: "竞品能力对比", path: path.join(taskDir, "QuickResearch能力对比.xlsx"), kind: "xlsx" },
+    { label: "技术验证报告", path: path.join(taskDir, "技术验证报告.md"), kind: "markdown" },
     { label: "结构化证据", path: evidencePath, kind: "json" }
   ];
   emit("task.completed", { artifacts, failedSourceCount: failedSources.length });

@@ -1,6 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright-core";
+import { searchWithFallback, decodeResultUrl, SEARCH_ENGINE_ORDER } from "./lib/search-engines.mjs";
+import { classifyInput, normalizeResults } from "./lib/classify-input.mjs";
+import { discoverCompetitors } from "./lib/discover-competitors.mjs";
 
 const chromeCandidates = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -8,19 +11,27 @@ const chromeCandidates = [
   "/Applications/Chromium.app/Contents/MacOS/Chromium"
 ];
 
-const promptIndex = process.argv.indexOf("--prompt");
-const prompt = promptIndex >= 0 ? process.argv[promptIndex + 1] : "";
 const rootDir = path.resolve(import.meta.dirname, "..");
-const taxonomy = JSON.parse(await fs.readFile(path.join(rootDir, "config/product-taxonomy.json"), "utf8"));
 
-function matchCategory(promptText) {
-  const lowered = promptText.toLowerCase();
-  for (const category of taxonomy.categories) {
-    if (category.keywords.some((keyword) => lowered.includes(keyword.toLowerCase()))) {
-      return category;
-    }
-  }
-  return null;
+function readArg(name) {
+  const index = process.argv.indexOf(name);
+  return index >= 0 ? process.argv[index + 1] : "";
+}
+
+const prompt = readArg("--prompt") || "";
+const stage = readArg("--stage") || ""; // "" 为一次性（兼容），"discover" 只发现竞品，"sources" 只搜来源
+const competitorsJson = readArg("--competitors-json") || "";
+
+function llmConfig() {
+  return {
+    baseUrl: String(process.env.QUICKRESEARCH_LLM_BASE_URL || "").trim(),
+    model: String(process.env.QUICKRESEARCH_LLM_MODEL || "").trim(),
+    apiKey: String(process.env.QUICKRESEARCH_LLM_API_KEY || "").trim()
+  };
+}
+
+function queryFor(name) {
+  return String(name || "").replace(/\s+/g, " ").trim().slice(0, 100);
 }
 
 async function findBrowser() {
@@ -33,128 +44,112 @@ async function findBrowser() {
   throw new Error("未找到可执行的 Chrome、Edge 或 Chromium");
 }
 
-function searchQuery(value) {
-  return value
-    .replace(/[，。！？；、,.!?;:：]/g, " ")
-    .replace(/(请|帮我|希望|需要|生成|输出|制作|整理|调研|研究|分析|比较|对比|一份|一个|带来源|报告|表格|Excel|PPT|产品能力|产品功能)/giu, " ")
-    .replace(/(^|\s)(和|与|及|并|的)(?=\s|$)/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 100);
+/** 第一步：分类 + （行业名时）模型发现竞品 */
+async function resolveCompetitors() {
+  const classified = classifyInput(prompt);
+  if (classified.kind === "industry") {
+    const config = llmConfig();
+    if (!config.baseUrl || !config.model || !config.apiKey) {
+      throw new Error("输入的是行业/市场名，需先配置模型才能自动发现竞品（设置 → 模型配置）");
+    }
+    const found = await discoverCompetitors(classified.name, config);
+    if (found.status !== "completed" || !found.competitors?.length) {
+      throw new Error("未能在该行业发现有效竞品，请换一个更具体的行业描述或改为直接输入竞品名");
+    }
+    return {
+      kind: "industry",
+      industry: classified.name,
+      competitors: found.competitors,
+      model: found.model,
+      discoveredProducts: found.competitors.map((item) => item.name)
+    };
+  }
+  return {
+    kind: classified.kind,
+    competitors: classified.competitors,
+    discoveredProducts: classified.competitors.map((item) => item.name)
+  };
 }
 
-function decodeBingUrl(rawUrl) {
-  try {
-    const parsed = new URL(rawUrl);
-    const encoded = parsed.searchParams.get("u");
-    if (parsed.hostname.endsWith("bing.com") && encoded?.startsWith("a1")) {
-      return Buffer.from(encoded.slice(2), "base64url").toString("utf8");
-    }
-  } catch {}
-  return rawUrl;
-}
-
-function isPublicUrl(rawUrl) {
-  try {
-    const url = new URL(rawUrl);
-    if (!['http:', 'https:'].includes(url.protocol)) return false;
-    const host = url.hostname.toLowerCase();
-    if (host === "localhost" || host.endsWith(".local")) return false;
-    if (/^(127\.|10\.|192\.168\.|169\.254\.)/.test(host)) return false;
-    const private172 = host.match(/^172\.(\d+)\./);
-    if (private172 && Number(private172[1]) >= 16 && Number(private172[1]) <= 31) return false;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const executablePath = await findBrowser();
-const browser = await chromium.launch({ executablePath, headless: true });
-
-try {
-  const query = searchQuery(prompt) || prompt.trim().slice(0, 100);
-  const namedEntities = [...new Set((prompt.match(/[A-Z][A-Za-z0-9-]*(?:\s+[A-Z][A-Za-z0-9-]*)*/g) ?? [])
-    .map((item) => item.trim())
-    .filter((item) => !/^(AI|Agent|Excel|PPT)$/i.test(item)))];
-  let discoveredProducts = [];
-  let queries;
-  if (namedEntities.length > 1) {
-    queries = namedEntities.slice(0, 4);
-  } else {
-    const category = matchCategory(prompt);
-    if (category) {
-      discoveredProducts = category.products.map((product) => product.name);
-      queries = category.products.slice(0, 4).map((product) => product.query);
-    } else {
-      queries = [query];
-    }
-  }
-  const resultGroups = [];
-  for (const itemQuery of queries) {
-    const searchContext = await browser.newContext({ locale: "zh-CN", viewport: { width: 1280, height: 900 } });
-    const searchPage = await searchContext.newPage();
-    let group = [];
-    try {
-      const response = await searchPage.goto(`https://www.bing.com/search?q=${encodeURIComponent(itemQuery)}`, {
-        waitUntil: "domcontentloaded",
-        timeout: 35_000
-      });
-      if (!response || response.status() >= 400) throw new Error(`搜索服务返回 HTTP ${response?.status() ?? 0}`);
-      await searchPage.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {});
-      let readError;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        await searchPage.waitForTimeout(500 + attempt * 400);
-        try {
-          group = await searchPage.locator("li.b_algo").evaluateAll((items) => items.slice(0, 12).map((item) => {
-            const link = item.querySelector("h2 a");
-            return {
-              title: link?.textContent?.trim() || "",
-              url: link?.href || "",
-              snippet: item.querySelector(".b_caption p")?.textContent?.trim() || ""
-            };
-          }));
-          if (group.length > 0) break;
-        } catch (error) {
-          readError = error;
-        }
-      }
-      if (group.length === 0 && readError) throw readError;
-    } finally {
-      await searchContext.close();
-    }
-    resultGroups.push(group);
-    if (queries.length > 1) await new Promise((resolve) => setTimeout(resolve, 1200));
-  }
-  const rawResults = [];
-  for (let index = 0; index < 12; index += 1) {
-    for (const group of resultGroups) {
-      if (group[index]) rawResults.push(group[index]);
-    }
-  }
-  const seen = new Set();
-  const domainCounts = new Map();
+/** 第二步：对一组竞品名逐家做多引擎搜索（单家失败不中断整体，记入 missing） */
+async function searchSources(names) {
+  const browser = await chromium.launch({ executablePath: await findBrowser(), headless: true });
   const results = [];
-  for (const result of rawResults) {
-    const url = decodeBingUrl(result.url);
-    if (!result.title || !isPublicUrl(url)) continue;
-    const parsed = new URL(url);
-    const key = `${parsed.hostname}${parsed.pathname}`.replace(/\/$/, "");
-    const domain = parsed.hostname.replace(/^www\./, "");
-    if (seen.has(key) || parsed.hostname.endsWith("bing.com") || (domainCounts.get(domain) ?? 0) >= 2) continue;
-    seen.add(key);
-    domainCounts.set(domain, (domainCounts.get(domain) ?? 0) + 1);
-    results.push({
-      id: `R${results.length + 1}`,
-      title: result.title,
-      url,
-      domain,
-      snippet: result.snippet.slice(0, 220)
-    });
-    if (results.length >= 8) break;
+  const providers = new Set();
+  const missing = [];
+  const total = names.length;
+  let lastGoodEngine = null; // 记住首个可用引擎，后面直接用它，跳过已证不可达的引擎，避免每次都等超时
+  try {
+    for (let i = 0; i < names.length; i += 1) {
+      const name = names[i];
+      const query = queryFor(name);
+      if (!query) continue;
+      try {
+        const engines = lastGoodEngine
+          ? [lastGoodEngine, ...SEARCH_ENGINE_ORDER.filter((engine) => engine !== lastGoodEngine)]
+          : SEARCH_ENGINE_ORDER;
+        const { provider, results: group } = await searchWithFallback(
+          async () => (await browser.newContext({ locale: "zh-CN", viewport: { width: 1280, height: 900 } })).newPage(),
+          query,
+          { engines }
+        );
+        providers.add(provider);
+        lastGoodEngine = provider;
+        const decoded = normalizeResults(group, (url) => decodeResultUrl(provider, url), { maxResults: 3 });
+        for (const item of decoded) results.push({ ...item, product: name });
+        process.stderr.write(`${JSON.stringify({ progress: { index: i + 1, total, name, status: "done" } })}\n`);
+      } catch {
+        missing.push(name);
+        process.stderr.write(`${JSON.stringify({ progress: { index: i + 1, total, name, status: "failed" } })}\n`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    }
+  } finally {
+    await browser.close();
   }
-  if (results.length === 0) throw new Error("未找到可用候选来源，请调整任务描述后重试");
-  process.stdout.write(`${JSON.stringify({ query: queries.join(" / "), provider: "Bing", results, ...(discoveredProducts.length > 0 ? { discoveredProducts } : {}) })}\n`);
-} finally {
-  await browser.close();
+  return {
+    query: names.map(queryFor).filter(Boolean).join(" / "),
+    provider: [...providers].join(" / "),
+    results,
+    ...(missing.length ? { missing } : {})
+  };
 }
+
+async function main() {
+  if (stage === "discover") {
+    const resolved = await resolveCompetitors();
+    process.stdout.write(`${JSON.stringify(resolved)}\n`);
+    return;
+  }
+  const resolved = await resolveCompetitors();
+  const names = resolved.competitors.map((item) => item.name).filter(Boolean);
+  if (stage === "sources") {
+    let givenNames = [];
+    try {
+      givenNames = JSON.parse(competitorsJson || "[]");
+    } catch {
+      throw new Error("--competitors-json 不是有效的 JSON 数组");
+    }
+    givenNames = givenNames
+      .map((item) => (typeof item === "string" ? item : item?.name))
+      .map((name) => String(name || "").trim())
+      .filter(Boolean)
+      .slice(0, 8);
+    if (givenNames.length === 0) throw new Error("未提供竞品名");
+    const searched = await searchSources(givenNames);
+    process.stdout.write(`${JSON.stringify(searched)}\n`);
+    return;
+  }
+  // 默认：一次性（发现竞品 + 搜索来源），兼容现有界面
+  const searched = await searchSources(names);
+  process.stdout.write(`${JSON.stringify({
+    kind: resolved.kind,
+    ...(resolved.industry ? { industry: resolved.industry } : {}),
+    ...(resolved.model ? { model: resolved.model } : {}),
+    discoveredProducts: resolved.discoveredProducts,
+    competitors: resolved.competitors,
+    ...searched
+  })}\n`);
+}
+
+await main();

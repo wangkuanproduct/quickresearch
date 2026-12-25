@@ -121,31 +121,62 @@ function createWindow() {
         const modelConfig = await window.officeAgent.getLlmConfig();
         return {
           title: document.title,
-          hasPrompt: Boolean(document.querySelector('#taskPrompt')),
+          hasCompetitorInput: Boolean(document.querySelector('#competitorInputs .competitor-input')),
+          hasCompetitorPlaceholder: document.querySelector('#competitorInputs .competitor-input')?.placeholder === '请输入竞品名称，或多个国家地区分隔，或一个行业名（如 C端电商平台）',
+          hasDimensions: document.querySelectorAll('.dim-check').length >= 5,
           hasRunButton: Boolean(document.querySelector('#runTask')),
           hasApproval: Boolean(document.querySelector('#approvalModal')),
+          hasCompetitorStep: Boolean(document.querySelector('#competitorStep')),
+          hasSourceStep: Boolean(document.querySelector('#sourceStep')),
+          hasSelectAll: Boolean(document.querySelector('#selectAllSources')),
+          hasAddCompetitor: Boolean(document.querySelector('#addCompetitor')),
+          hasModelGuide: Boolean(document.querySelector('#modelGuideBanner')),
           hasSettings: Boolean(document.querySelector('#settingsModal')),
           hasSecureApi: Boolean(window.officeAgent?.discoverSources && window.officeAgent?.startTask && window.officeAgent?.openArtifact && window.officeAgent?.getLlmConfig && window.officeAgent?.saveLlmConfig),
+          hasSearchBridge: Boolean(window.officeAgent?.searchSources),
           secretHidden: !Object.hasOwn(modelConfig, 'apiKey')
         };
       })()`);
       console.log(JSON.stringify(state));
-      app.exit(state.hasPrompt && state.hasRunButton && state.hasApproval && state.hasSettings && state.hasSecureApi && state.secretHidden ? 0 : 1);
+      app.exit(state.hasCompetitorInput && state.hasCompetitorPlaceholder && state.hasDimensions && state.hasRunButton && state.hasApproval && state.hasCompetitorStep && state.hasSourceStep && state.hasSelectAll && state.hasAddCompetitor && state.hasModelGuide && state.hasSettings && state.hasSecureApi && state.hasSearchBridge && state.secretHidden ? 0 : 1);
     });
   }
 }
 
-function runJsonProcess(scriptName, args) {
+function llmEnv(config) {
+  return {
+    QUICKRESEARCH_LLM_BASE_URL: config.configured ? config.baseUrl : "",
+    QUICKRESEARCH_LLM_MODEL: config.configured ? config.model : "",
+    QUICKRESEARCH_LLM_API_KEY: config.configured ? config.apiKey : ""
+  };
+}
+
+function runJsonProcess(scriptName, args, env = {}, onProgress = null) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(rootDir, `src/${scriptName}`), ...args], {
       cwd: app.getPath("userData"),
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", ...env },
       stdio: ["ignore", "pipe", "pipe"]
     });
     let stdout = "";
     let stderr = "";
+    let errBuffer = "";
     child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
-    child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+      if (onProgress) {
+        errBuffer += chunk.toString();
+        const lines = errBuffer.split("\n");
+        errBuffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const event = JSON.parse(line);
+            if (event.progress) onProgress(event.progress);
+          } catch {}
+        }
+      }
+    });
     child.on("error", reject);
     child.on("exit", (code) => {
       if (code !== 0) return reject(new Error(stderr.trim() || `来源搜索进程退出码 ${code}`));
@@ -161,7 +192,25 @@ function runJsonProcess(scriptName, args) {
 
 ipcMain.handle("sources:discover", async (_event, prompt) => {
   if (!prompt?.trim()) throw new Error("请先输入研究任务");
-  return runJsonProcess("discover_sources.mjs", ["--prompt", prompt.trim()]);
+  const llmConfig = await readLlmConfig({ includeSecret: true });
+  return runJsonProcess("discover_sources.mjs", ["--stage", "discover", "--prompt", prompt.trim()], llmEnv(llmConfig));
+});
+
+ipcMain.handle("sources:search", async (_event, request) => {
+  const prompt = typeof request === "string" ? request : String(request?.prompt || "").trim();
+  const competitors = Array.isArray(request?.competitors) ? request.competitors : [];
+  const names = competitors
+    .map((item) => String(typeof item === "string" ? item : item?.name || "").trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  if (names.length === 0) throw new Error("请先确认要调研的竞品");
+  const llmConfig = await readLlmConfig({ includeSecret: true });
+  return runJsonProcess(
+    "discover_sources.mjs",
+    ["--stage", "sources", "--prompt", prompt, "--competitors-json", JSON.stringify(names)],
+    llmEnv(llmConfig),
+    (progress) => mainWindow?.webContents.send("sources:progress", progress)
+  );
 });
 
 ipcMain.handle("llm:get-config", () => readLlmConfig());
@@ -171,12 +220,14 @@ ipcMain.handle("llm:test-config", () => testLlmConfig());
 ipcMain.handle("task:start", async (_event, request) => {
   const prompt = typeof request === "string" ? request : request?.prompt;
   const sources = Array.isArray(request?.sources) ? request.sources : [];
+  const dimensions = Array.isArray(request?.dimensions) ? request.dimensions : [];
   const llmConfig = await readLlmConfig({ includeSecret: true });
   const taskId = `task-${Date.now()}-${++taskSequence}`;
   const child = spawn(process.execPath, [
     path.join(rootDir, "src/run_task.mjs"),
     "--prompt", prompt,
     "--sources-json", JSON.stringify(sources),
+    ...(dimensions.length ? ["--dimensions", JSON.stringify(dimensions)] : []),
     "--output-root", outputRoot,
     "--task-id", taskId
   ], {

@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import ExcelJS from "exceljs";
+import { Document, Packer, Paragraph, TextRun, HeadingLevel, Table, TableRow, TableCell, WidthType, AlignmentType } from "docx";
+import { DIMENSIONS } from "./lib/dimensions.mjs";
 
 function readArgument(name, fallback) {
   const index = process.argv.indexOf(name);
@@ -135,8 +137,187 @@ async function buildResearchOutputs() {
   if (!quiet) console.log(JSON.stringify({ outputDir, workbook: "研究证据底稿.xlsx", report: "研究报告.md" }));
 }
 
+async function buildCompetitorReport() {
+  const dimEvidence = evidence.dimensionEvidence || [];
+  const selectedKeys = evidence.selectedDimensions || DIMENSIONS.map((d) => d.key);
+  const dims = selectedKeys.map((key) => DIMENSIONS.find((d) => d.key === key)).filter(Boolean);
+  const products = dimEvidence.map((item) => item.product);
+  const synthesis = evidence.synthesis;
+  const sourceIndex = evidence.sourceIndex || [];
+
+  // ---- Excel 对比表：维度 × 竞品 ----
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = "QuickResearch";
+  workbook.created = new Date(evidence.generatedAt);
+  const sheet = workbook.addWorksheet("竞品对比", { views: [{ state: "frozen", ySplit: 3, xSplit: 1, showGridLines: false }] });
+  sheet.getCell("A1").value = "竞品调研对比表";
+  sheet.getCell("A1").font = { name: "Arial", size: 14, bold: true, color: { argb: "FF183B56" } };
+  sheet.addRow([]);
+  const headerRow = sheet.addRow(["维度", ...products]);
+  headerRow.eachCell((cell) => {
+    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F4E78" } };
+    cell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
+    cell.alignment = { horizontal: "center", vertical: "middle" };
+  });
+  sheet.getRow(3).height = 30;
+  for (const dim of dims) {
+    const cells = [dim.label];
+    for (const item of dimEvidence) {
+      const list = item.dimensions[dim.key] || [];
+      cells.push(list.length ? list.map((e, i) => `${i + 1}. ${e.text}`).join("\n") : "未发现");
+    }
+    sheet.addRow(cells);
+  }
+  sheet.columns = [16, ...products.map(() => 60)].map((width) => ({ width }));
+  for (let rowIndex = 4; rowIndex <= sheet.rowCount; rowIndex += 1) {
+    const row = sheet.getRow(rowIndex);
+    row.height = 96;
+    row.eachCell((cell) => {
+      cell.font = { name: "Arial", size: 9, color: { argb: "FF24333D" } };
+      cell.alignment = { vertical: "top", wrapText: true };
+      cell.border = { bottom: { style: "thin", color: { argb: "FFE3EBEF" } } };
+    });
+  }
+  if (synthesis?.status === "completed") {
+    const analysisSheet = workbook.addWorksheet("分析结论", { views: [{ state: "frozen", ySplit: 1, showGridLines: false }] });
+    analysisSheet.columns = [12, 84, 18, 12].map((width) => ({ width }));
+    analysisSheet.getCell("A1").value = "模型分析结论（每条结论挂 [Sx] 来源引用）";
+    analysisSheet.getCell("A1").font = { name: "Arial", size: 13, bold: true, color: { argb: "FF183B56" } };
+    analysisSheet.getCell("A2").value = synthesis.summary ? `总体判断：${synthesis.summary}` : "";
+    analysisSheet.getCell("A2").alignment = { wrapText: true, vertical: "top" };
+    const analysisHeader = analysisSheet.addRow(["编号", "关键结论", "引用", "置信度"]);
+    analysisHeader.eachCell((cell) => {
+      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF177FC0" } };
+      cell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
+    });
+    for (const f of synthesis.findings) {
+      analysisSheet.addRow([f.id, f.text, f.citation, f.confidence]).eachCell((cell) => { cell.alignment = { wrapText: true, vertical: "top" }; });
+    }
+    if (synthesis.conflicts.length) {
+      analysisSheet.addRow([]);
+      analysisSheet.addRow(["编号", "需人工复核的分歧", "引用"]);
+      for (const c of synthesis.conflicts) {
+        analysisSheet.addRow([c.id, c.text, c.citation]).eachCell((cell) => { cell.alignment = { wrapText: true, vertical: "top" }; });
+      }
+    }
+  }
+  await workbook.xlsx.writeFile(path.join(outputDir, "竞品对比表.xlsx"));
+  const children = [];
+  children.push(new Paragraph({ text: "竞品调研分析报告", heading: HeadingLevel.TITLE, alignment: AlignmentType.CENTER }));
+  children.push(new Paragraph({ text: `生成日期：${generatedDate}`, alignment: AlignmentType.CENTER }));
+  children.push(new Paragraph({ text: `调研对象：${products.join("、")}`, alignment: AlignmentType.CENTER }));
+  children.push(new Paragraph({ text: `对比维度：${dims.map((d) => d.label).join("、")}`, alignment: AlignmentType.CENTER }));
+  children.push(new Paragraph({ text: "" }));
+
+  children.push(new Paragraph({ text: "对比总表", heading: HeadingLevel.HEADING_1 }));
+  const tableHeader = new TableRow({
+    children: [
+      new TableCell({ children: [new Paragraph({ text: "维度" })] }),
+      ...products.map((p) => new TableCell({ children: [new Paragraph({ text: p })] }))
+    ]
+  });
+  const tableRows = [tableHeader];
+  for (const dim of dims) {
+    const rowCells = [new TableCell({ children: [new Paragraph({ text: dim.label })] })];
+    for (const item of dimEvidence) {
+      const list = item.dimensions[dim.key] || [];
+      rowCells.push(new TableCell({
+        children: list.length ? list.map((e) => new Paragraph({ text: e.text, spacing: { after: 80 } })) : [new Paragraph({ text: "未发现" })]
+      }));
+    }
+    tableRows.push(new TableRow({ children: rowCells }));
+  }
+  children.push(new Table({ rows: tableRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+  children.push(new Paragraph({ text: "" }));
+
+  for (const dim of dims) {
+    children.push(new Paragraph({ text: dim.label, heading: HeadingLevel.HEADING_1 }));
+    for (const item of dimEvidence) {
+      const list = item.dimensions[dim.key] || [];
+      children.push(new Paragraph({ text: item.product, heading: HeadingLevel.HEADING_2 }));
+      if (list.length === 0) {
+        children.push(new Paragraph({ text: "未发现相关证据。" }));
+      } else {
+        for (const e of list) {
+          children.push(new Paragraph({
+            children: [
+              new TextRun({ text: `• ${e.text}  ` }),
+              new TextRun({ text: `（来源：${e.sourceLabel}）`, italics: true, size: 18 })
+            ]
+          }));
+        }
+      }
+    }
+  }
+
+  const sourceMap = new Map();
+  for (const item of dimEvidence) {
+    for (const dim of dims) {
+      for (const e of item.dimensions[dim.key] || []) {
+        if (e.sourceUrl) sourceMap.set(e.sourceUrl, e.sourceLabel);
+      }
+    }
+  }
+  children.push(new Paragraph({ text: "来源目录", heading: HeadingLevel.HEADING_1 }));
+  if (sourceIndex.length) {
+    for (const s of sourceIndex) {
+      children.push(new Paragraph({ children: [new TextRun({ text: `[${s.id}] ${s.label}：${s.url}`, size: 18 })] }));
+    }
+  } else {
+    for (const [url, label] of sourceMap) {
+      children.push(new Paragraph({ children: [new TextRun({ text: `• ${label}：${url}`, size: 18 })] }));
+    }
+  }
+
+  // ---- 分析结论（阶段 2-2，挂在报告末尾，每条结论带 [Sx] 引用） ----
+  children.push(new Paragraph({ text: "分析结论", heading: HeadingLevel.HEADING_1 }));
+  if (synthesis?.status === "completed") {
+    if (synthesis.summary) {
+      children.push(new Paragraph({ text: "总体判断", heading: HeadingLevel.HEADING_2 }));
+      children.push(new Paragraph({ text: synthesis.summary }));
+    }
+    if (synthesis.findings?.length) {
+      children.push(new Paragraph({ text: "关键结论", heading: HeadingLevel.HEADING_2 }));
+      for (const f of synthesis.findings) {
+        children.push(new Paragraph({
+          children: [
+            new TextRun({ text: `• ${f.text} ` }),
+            new TextRun({ text: f.citation, bold: true })
+          ]
+        }));
+      }
+    }
+    if (synthesis.conflicts?.length) {
+      children.push(new Paragraph({ text: "需要人工复核的分歧", heading: HeadingLevel.HEADING_2 }));
+      for (const c of synthesis.conflicts) {
+        children.push(new Paragraph({
+          children: [
+            new TextRun({ text: `• ${c.text} ` }),
+            new TextRun({ text: c.citation, bold: true })
+          ]
+        }));
+      }
+    }
+    children.push(new Paragraph({ children: [new TextRun({ text: synthesis.guardrail || "", italics: true, size: 18 })] }));
+  } else if (synthesis?.status === "failed") {
+    children.push(new Paragraph({ children: [new TextRun({ text: `分析结论未生成：${synthesis.message || "模型调用失败"}`, color: "C00000" })] }));
+  } else {
+    children.push(new Paragraph({ text: "未配置模型，本报告没有分析结论，仅为证据对比表。" }));
+  }
+
+  const doc = new Document({ sections: [{ children }] });
+  const buffer = await Packer.toBuffer(doc);
+  await fs.writeFile(path.join(outputDir, "竞品调研分析报告.docx"), buffer);
+  if (!quiet) console.log(JSON.stringify({ outputDir, workbook: "竞品对比表.xlsx", report: "竞品调研分析报告.docx" }));
+}
+
 if (evidence.mode === "research") {
   await buildResearchOutputs();
+  process.exit(0);
+}
+
+if (evidence.mode === "competitor") {
+  await buildCompetitorReport();
   process.exit(0);
 }
 

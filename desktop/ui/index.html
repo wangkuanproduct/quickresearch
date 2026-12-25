@@ -25,35 +25,47 @@
         <section id="homeView" class="home-view">
           <div class="welcome-copy">
             <span class="eyebrow">QUICKRESEARCH AGENT</span>
-            <h1>今天想完成什么？</h1>
-            <p>输入主题或要比较的产品，Agent 会自动搜索公开网页、核对证据，生成带来源的 Excel 对比表和分析报告。</p>
+            <h1>调研哪些竞品？</h1>
+            <p>输入竞品名称、选择对比维度，自动搜索公开资料，生成带来源的竞品调研分析报告。</p>
+          </div>
+
+          <div id="modelGuideBanner" class="model-guide hidden" role="alert">
+            <i>✦</i>
+            <div><strong>还没配置模型</strong><small>首次使用需先连接模型接口，配置后才能开始分析</small></div>
+            <button id="modelGuideAction" class="primary-button modal-primary" type="button">去配置</button>
           </div>
 
           <div class="composer">
-            <label class="sr-only" for="taskPrompt">告诉 Agent 你想完成什么</label>
-            <textarea id="taskPrompt" placeholder="例如：调研 Kimi Work、豆包工作、WorkBuddy、千问办公，比较网页操作、表格、报告与定时任务能力，生成带来源的 Excel 和分析报告。"></textarea>
+            <div id="competitorInputs" class="competitor-inputs"></div>
+            <div class="dimension-row">
+              <span class="dimension-label">对比维度</span>
+              <div class="dimension-options">
+                <label class="dim-check"><input type="checkbox" value="feature" checked /><span>功能</span></label>
+                <label class="dim-check"><input type="checkbox" value="price" checked /><span>价格</span></label>
+                <label class="dim-check"><input type="checkbox" value="audience" checked /><span>目标用户</span></label>
+                <label class="dim-check"><input type="checkbox" value="proscons" checked /><span>优劣势</span></label>
+                <label class="dim-check"><input type="checkbox" value="positioning" checked /><span>市场定位</span></label>
+              </div>
+            </div>
             <div class="composer-footer">
               <span class="safety-note"><i></i>只访问你勾选的公开网页 · 成果保存在本地</span>
-              <button id="runTask" class="primary-button" type="button"><span>开始执行</span><i>↑</i></button>
+              <button id="runTask" class="primary-button" type="button"><span>开始执行</span><i>→</i></button>
             </div>
-          </div>
-
-          <div class="quick-actions">
-            <button type="button" data-prompt="调研指定行业的主要产品，生成带来源的竞品分析报告和 Excel 对比表。"><span class="quick-icon blue">⌕</span><span><strong>竞品调研</strong><small>搜索、核对并形成报告</small></span></button>
-            <button type="button" data-prompt="读取公开数据并整理成结构清晰的 Excel，给出关键结论。"><span class="quick-icon cyan">▦</span><span><strong>数据整理</strong><small>生成可编辑 Excel</small></span></button>
-            <button type="button" data-prompt="汇总公开资料，输出一份结构化办公简报。"><span class="quick-icon mint">≡</span><span><strong>办公简报</strong><small>提炼重点与行动项</small></span></button>
           </div>
         </section>
 
         <!-- 任务工作台：后台多任务 -->
         <section id="tasksView" class="tasks-view hidden">
           <div class="tasks-head">
-            <div>
+            <div class="tasks-head-top">
+              <button id="backToHome" class="back-home-button" type="button"><i>←</i><span>返回首页</span></button>
+              <button id="startNewTask" class="primary-button" type="button"><span>＋ 发起新任务</span><i>→</i></button>
+            </div>
+            <div class="tasks-title-block">
               <span class="eyebrow">WORKSPACE</span>
               <h1>任务工作台</h1>
               <p>任务在后台运行，你可以回到首页继续发起新任务，成果完成后在这里直接打开。</p>
             </div>
-            <button id="backToHome" class="primary-button" type="button"><span>＋ 发起新任务</span><i>↑</i></button>
           </div>
           <div id="taskList" class="task-list"></div>
           <div id="tasksEmpty" class="tasks-empty">
@@ -70,21 +82,40 @@
 
     <div id="approvalModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="approvalTitle">
       <div class="modal-card source-modal">
-        <div class="permission-icon">⌕</div>
-        <span class="eyebrow">来源确认</span>
-        <h2 id="approvalTitle">正在查找候选来源…</h2>
-        <p id="sourceHint">Agent 会把精简后的研究关键词发送给 Bing 搜索。找到候选网页后，由你确认哪些页面可以访问。</p>
-        <div id="sourceDiscovery" class="source-discovery loading-state"><span></span><strong>正在搜索公开网页</strong><small>不会访问你的浏览历史或登录状态</small></div>
-        <div class="permission-note"><i>✓</i><span>只采集你勾选的页面，不执行提交、购买或发送</span></div>
-        <div class="modal-actions">
-          <button id="cancelApproval" class="secondary-button" type="button">取消</button>
-          <button id="confirmApproval" class="primary-button modal-primary" type="button" disabled>确认来源并开始</button>
-        </div>
+        <section id="competitorStep" class="step-view">
+          <div class="permission-icon">⛶</div>
+          <span class="eyebrow">竞品确认</span>
+          <h2 id="approvalTitle">正在识别调研对象…</h2>
+          <p id="sourceHint">输入行业名时会自动发现同类竞品；输入竞品清单时直接沿用。可增删改后确认。</p>
+          <div id="competitorList" class="competitor-list loading-state"><span></span><strong>正在识别竞品</strong><small>使用模型发现行业内的主要同类竞品</small></div>
+          <button id="addCompetitor" class="add-competitor" type="button">＋ 添加竞品</button>
+          <div class="permission-note"><i>✓</i><span>只采集你确认的竞品公开页面，不执行提交、购买或发送</span></div>
+          <div class="modal-actions">
+            <button id="cancelApproval" class="secondary-button" type="button">取消</button>
+            <button id="confirmCompetitors" class="primary-button modal-primary" type="button" disabled>确认竞品，搜索来源</button>
+          </div>
+        </section>
+        <section id="sourceStep" class="step-view hidden">
+          <div class="permission-icon">⌕</div>
+          <span class="eyebrow">来源勾选</span>
+          <h2>确认要访问的公开网页</h2>
+          <p id="sourceHint2">每家竞品已自动预选前 3 条，可全选或取消全选。</p>
+          <div class="source-toolbar">
+            <button id="selectAllSources" class="secondary-button" type="button">全选</button>
+            <button id="clearAllSources" class="secondary-button" type="button">取消全选</button>
+          </div>
+          <div id="sourceDiscovery" class="source-discovery loading-state"><span></span><strong>正在搜索公开网页</strong><small>不会访问你的浏览历史或登录状态</small></div>
+          <div class="modal-actions">
+            <button id="backToCompetitors" class="secondary-button" type="button">上一步</button>
+            <button id="confirmApproval" class="primary-button modal-primary" type="button" disabled>确认来源并开始</button>
+          </div>
+        </section>
       </div>
     </div>
 
     <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
       <form id="settingsForm" class="modal-card settings-modal">
+        <button id="closeSettingsX" class="modal-close-x" type="button" aria-label="关闭">✕</button>
         <div class="permission-icon">✦</div>
         <span class="eyebrow">模型设置</span>
         <h2 id="settingsTitle">连接兼容模型接口</h2>
@@ -97,8 +128,7 @@
         <input id="apiKey" class="text-field" type="password" autocomplete="off" placeholder="已保存时可留空" />
         <div id="settingsStatus" class="settings-status">尚未配置</div>
         <div class="modal-actions">
-          <button id="closeSettings" class="secondary-button" type="button">取消</button>
-          <button id="testSettings" class="secondary-button" type="button">测试已保存配置</button>
+          <button id="testSettings" class="secondary-button test-button" type="button">测试已保存配置</button>
           <button class="primary-button modal-primary" type="submit">保存配置</button>
         </div>
       </form>

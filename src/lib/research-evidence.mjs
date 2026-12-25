@@ -1,3 +1,5 @@
+import { DIMENSIONS } from "./dimensions.mjs";
+
 const stopWords = new Set(["我们", "你们", "他们", "这个", "那个", "以及", "进行", "相关", "一个", "一种", "可以", "已经", "需要", "通过", "提供", "支持", "官方", "页面", "产品", "功能", "使用", "工作", "任务", "信息"]);
 const negativePatterns = /不支持|不提供|不能|不可|禁止|收费|付费|下线|停止|取消|unavailable|does not|cannot|isn't|is not/iu;
 const positivePatterns = /支持|提供|能够|允许|免费|上线|发布|available|supports|can|launched/iu;
@@ -97,4 +99,37 @@ export function analyzeResearchEvidence(prompt, pages) {
     methodology: "按任务关键词从已确认网页中抽取相关原文句子，并对跨来源的相反措辞进行提示",
     limitation: "冲突检测是词面提示，不代表事实裁决；原文摘录仍需结合页面上下文复核"
   };
+}
+
+// 按维度抽取证据（PRD 1.1）：对每个竞品的采集文本，按选定维度匹配句子，
+// 每竞品每维度最多取 5 条，带来源标签与链接。
+export function extractByDimension(products, selectedKeys = DIMENSIONS.map((d) => d.key)) {
+  const dimsConfig = selectedKeys.map((key) => DIMENSIONS.find((d) => d.key === key)).filter(Boolean);
+  const result = [];
+  for (const product of products) {
+    const dimensions = {};
+    for (const dim of dimsConfig) {
+      const evidence = [];
+      for (const source of product.sources) {
+        const text = source.text ?? "";
+        const matched = sentences(text)
+          .map((sentence) => ({ text: sentence, hits: (sentence.match(dim.pattern) ?? []).length }))
+          .filter((candidate) => candidate.hits > 0)
+          .sort((left, right) => right.hits - left.hits);
+        for (const candidate of matched) {
+          if (evidence.length >= 5) break;
+          if (evidence.some((item) => similarity(item.text, candidate.text) > 0.82)) continue;
+          evidence.push({
+            text: candidate.text,
+            sourceLabel: source.label,
+            sourceUrl: source.finalUrl || source.url
+          });
+        }
+        if (evidence.length >= 5) break;
+      }
+      dimensions[dim.key] = evidence;
+    }
+    result.push({ product: product.product, company: product.company, dimensions });
+  }
+  return result;
 }

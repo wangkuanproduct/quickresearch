@@ -1,4 +1,4 @@
-verify.sh 自检  2026-12-24 21:46:35  产品：QuickResearch（/Users/pujunfeidemac/Documents/王宽的项目/idea-to-launch-kit-main/projects/QuickResearch）
+verify.sh 自检  2026-12-25 17:21:32  产品：QuickResearch（/Users/pujunfeidemac/Documents/王宽的项目/idea-to-launch-kit-main/projects/QuickResearch）
 
 ================ 1. mock 自动化测试 ================
 结果：N/A（无代码阶段）

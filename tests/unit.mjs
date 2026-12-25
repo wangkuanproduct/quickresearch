@@ -2,8 +2,13 @@
 // 只测纯函数，不联网、不启动浏览器、不调模型。
 import assert from "node:assert/strict";
 import { analyzeProduct, evidenceSignature } from "../src/lib/evidence.mjs";
-import { analyzeResearchEvidence } from "../src/lib/research-evidence.mjs";
+import { analyzeResearchEvidence, extractByDimension } from "../src/lib/research-evidence.mjs";
 import { validateSynthesis } from "../src/lib/llm-synthesis.mjs";
+import { classifyInput, extractCoreInput, normalizeResults, isPublicUrl } from "../src/lib/classify-input.mjs";
+import { validateCompetitors } from "../src/lib/discover-competitors.mjs";
+import { decodeGoogleUrl, decodeDuckDuckGoUrl, decodeBingUrl } from "../src/lib/search-engines.mjs";
+import { notConfigured } from "../src/lib/llm-client.mjs";
+import { buildSourceIndex, annotateWithSources, validateAnalysis } from "../src/lib/competitor-analysis.mjs";
 
 const tests = [];
 function test(name, fn) {
@@ -106,6 +111,182 @@ test("模型校验：置信度非法时归一为 medium", () => {
     conflicts: []
   }, research, "mock");
   assert.equal(validated.findings[0].confidence, "medium");
+});
+
+test("按维度抽取：功能/价格句子分到对应维度", () => {
+  const products = [{
+    product: "示例产品",
+    company: "示例公司",
+    sources: [{
+      label: "官方页",
+      url: "https://example.com",
+      finalUrl: "https://example.com",
+      text: "本产品支持自动生成分析报告和导出Excel表格，功能十分强大。提供免费版和付费版，付费版每月29元，价格合理适合中小企业使用。"
+    }]
+  }];
+  const result = extractByDimension(products, ["feature", "price"]);
+  assert.equal(result.length, 1);
+  assert.ok(result[0].dimensions.feature.length >= 1, "应有功能维度证据");
+  assert.ok(result[0].dimensions.price.length >= 1, "应有价格维度证据");
+});
+
+test("按维度抽取：证据带来源标签与链接", () => {
+  const products = [{
+    product: "P",
+    company: "",
+    sources: [{ label: "官网", url: "https://a.com", finalUrl: "https://a.com", text: "该产品支持表格处理和数据分析，可以生成结构化的分析报告供用户下载使用。" }]
+  }];
+  const result = extractByDimension(products, ["feature"]);
+  assert.equal(result[0].dimensions.feature[0].sourceLabel, "官网");
+  assert.equal(result[0].dimensions.feature[0].sourceUrl, "https://a.com");
+});
+
+// ---- 1.1.1 新增：输入分类 / 竞品发现校验 / 多引擎链接解码 ----
+test("输入分类：顿号分隔识别为竞品清单", () => {
+  const result = classifyInput("京东、淘宝、亚马逊");
+  assert.equal(result.kind, "list");
+  assert.deepEqual(result.competitors.map((item) => item.name), ["京东", "淘宝", "亚马逊"]);
+});
+
+test("输入分类：含平台/软件尾缀识别为行业名", () => {
+  assert.equal(classifyInput("C端电商平台").kind, "industry");
+  assert.equal(classifyInput("在线办公协作软件").kind, "industry");
+  assert.equal(classifyInput("新能源汽车市场").kind, "industry");
+});
+
+test("输入分类：单个具体名识别为单个竞品", () => {
+  const result = classifyInput("京东");
+  assert.equal(result.kind, "single");
+  assert.equal(result.competitors[0].name, "京东");
+});
+
+test("输入清理：去掉调研与维度套话", () => {
+  assert.equal(extractCoreInput("调研京东、淘宝，比较功能、价格、市场定位"), "京东、淘宝");
+  assert.equal(extractCoreInput("请帮我研究在线办公协作软件，对比功能和定价"), "在线办公协作软件");
+});
+
+test("输入清理：换行分隔的竞品名最多取 8 家", () => {
+  const result = classifyInput("A\nB\nC\nD\nE\nF\nG\nH\nI\nJ");
+  assert.equal(result.kind, "list");
+  assert.equal(result.competitors.length, 8);
+});
+
+test("竞品发现校验：只留名称+理由，去重并限 8 家", () => {
+  const raw = { competitors: [
+    { name: "京东", reason: "综合电商" },
+    { name: " 淘宝 ", reason: "  C2C平台 " },
+    { name: "京东", reason: "重复项" },
+    { name: "", reason: "无名称" },
+    { name: "无理由项" },
+    ...Array.from({ length: 20 }, (_, index) => ({ name: `竞品${index}`, reason: `理由${index}` }))
+  ] };
+  const list = validateCompetitors(raw);
+  assert.equal(list.length, 8);
+  assert.equal(list[0].name, "京东");
+  assert.equal(list[1].name, "淘宝");
+  assert.equal(list[1].reason, "C2C平台");
+});
+
+test("竞品发现校验：少于 3 家整份拒收", () => {
+  assert.equal(validateCompetitors({ competitors: [{ name: "A", reason: "r" }, { name: "B", reason: "r" }] }).length, 0);
+  assert.equal(validateCompetitors({}).length, 0);
+});
+
+test("链接解码：Bing a1 重定向解码为真实 URL", () => {
+  const target = "https://example.com/page";
+  const encoded = `a1${Buffer.from(target).toString("base64url")}`;
+  const raw = `https://www.bing.com/ck/a?u=${encodeURIComponent(encoded)}`;
+  assert.equal(decodeBingUrl(raw), target);
+});
+
+test("链接解码：DuckDuckGo uddg 参数解码", () => {
+  const raw = `https://html.duckduckgo.com/html/?uddg=${encodeURIComponent("https://example.com/a?b=1")}`;
+  assert.equal(decodeDuckDuckGoUrl(raw), "https://example.com/a?b=1");
+});
+
+test("链接解码：Google /url?q= 重定向解码", () => {
+  const raw = `https://www.google.com/url?q=${encodeURIComponent("https://example.com")}&sa=U`;
+  assert.equal(decodeGoogleUrl(raw), "https://example.com");
+});
+
+test("来源规整：过滤私有地址、每域名限 2、去重", () => {
+  const raw = [
+    { title: "官方", url: "https://example.com", snippet: "a" },
+    { title: "官方2", url: "https://example.com/page2", snippet: "b" },
+    { title: "官方3", url: "https://example.com/page3", snippet: "c" },
+    { title: "内网", url: "http://127.0.0.1/x", snippet: "d" },
+    { title: "另站", url: "https://other.com", snippet: "e" }
+  ];
+  const results = normalizeResults(raw, (url) => url);
+  assert.equal(results.length, 3);
+  assert.ok(results.every((item) => !item.url.includes("127.0.0.1")));
+  assert.equal(isPublicUrl("http://127.0.0.1/x"), false);
+  assert.equal(isPublicUrl("https://example.com"), true);
+});
+
+test("模型配置判定：缺任一要素视为未配置", () => {
+  assert.equal(notConfigured({ baseUrl: "https://a.com", model: "m", apiKey: "" }), true);
+  assert.equal(notConfigured({ baseUrl: "", model: "m", apiKey: "k" }), true);
+  assert.equal(notConfigured({ baseUrl: "https://a.com", model: "m", apiKey: "k" }), false);
+});
+
+test("分析来源编号：同 URL 去重，不同 URL 顺序编号 S1/S2", () => {
+  const dimEvidence = [
+    { product: "京东", dimensions: { feature: [{ text: "自营为主", sourceLabel: "官网", sourceUrl: "https://jd.com" }], price: [{ text: "会员价", sourceLabel: "官网", sourceUrl: "https://jd.com" }] } },
+    { product: "淘宝", dimensions: { feature: [{ text: "C2C 集市", sourceLabel: "官网", sourceUrl: "https://taobao.com" }] } }
+  ];
+  const { sources, byUrl } = buildSourceIndex(dimEvidence);
+  assert.equal(sources.length, 2);
+  assert.equal(sources[0].id, "S1");
+  assert.equal(byUrl.get("https://jd.com").id, "S1");
+  assert.equal(byUrl.get("https://taobao.com").id, "S2");
+});
+
+test("分析来源标注：证据按 sourceUrl 反查 sourceId", () => {
+  const dimEvidence = [
+    { product: "京东", dimensions: { feature: [{ text: "自营", sourceLabel: "官网", sourceUrl: "https://jd.com" }] } }
+  ];
+  const { byUrl } = buildSourceIndex(dimEvidence);
+  const annotated = annotateWithSources(dimEvidence, byUrl);
+  assert.equal(annotated[0].dimensions.feature[0].sourceId, "S1");
+});
+
+test("分析校验：无有效来源引用的结论被丢弃", () => {
+  const result = validateAnalysis(
+    { summary: "总述", findings: [{ text: "有效结论", sourceIds: ["S1"] }, { text: "伪造", sourceIds: ["S999"] }], conflicts: [] },
+    ["S1"]
+  );
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].citation, "[S1]");
+});
+
+test("分析校验：全部结论无有效来源时返回 null", () => {
+  const result = validateAnalysis(
+    { summary: "总述", findings: [{ text: "伪造", sourceIds: ["S999"] }], conflicts: [] },
+    ["S1"]
+  );
+  assert.equal(result, null);
+});
+
+test("分析校验：冲突至少引两条来源，单来源丢弃", () => {
+  const result = validateAnalysis(
+    {
+      summary: "总述",
+      findings: [{ text: "结论", sourceIds: ["S1"] }],
+      conflicts: [{ text: "单来源不算冲突", sourceIds: ["S1"] }, { text: "双来源冲突", sourceIds: ["S1", "S2"] }]
+    },
+    ["S1", "S2"]
+  );
+  assert.equal(result.conflicts.length, 1);
+  assert.equal(result.conflicts[0].id, "LX1");
+});
+
+test("分析校验：置信度非法时归一为 medium", () => {
+  const result = validateAnalysis(
+    { summary: "总述", findings: [{ text: "结论", sourceIds: ["S1"], confidence: "超高" }], conflicts: [] },
+    ["S1"]
+  );
+  assert.equal(result.findings[0].confidence, "medium");
 });
 
 // ---- 运行 ----

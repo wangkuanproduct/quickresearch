@@ -15,6 +15,7 @@
     "poc": "npm run validate && npm run validate:llm && npm run build",
     "desktop": "electron desktop/main.mjs",
     "desktop:smoke": "electron desktop/main.mjs --smoke-test",
+    "smoke": "electron scripts/smoke-electron.mjs",
     "package:mac": "electron-builder --mac dir --arm64 && codesign --force --deep --sign - release/mac-arm64/QuickResearch.app",
     "package:mac:signed": "electron-builder --mac dir --arm64",
     "release:zip": "npm run package:mac && node scripts/package_release.mjs",
@@ -22,6 +23,7 @@
     "verify:mac": "node scripts/verify_signing.mjs"
   },
   "dependencies": {
+    "docx": "^9.21.0",
     "exceljs": "3.10.0",
     "playwright-core": "^1.55.0"
   },
@@ -47,8 +49,10 @@
     ],
     "mac": {
       "category": "public.app-category.productivity",
-      "icon": "build/QuickResearch-v3.icns",
-      "target": ["dir"]
+      "icon": "build/QuickResearch-app.icns",
+      "target": [
+        "dir"
+      ]
     }
   }
 }
