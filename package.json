@@ -1,0 +1,54 @@
+{
+  "name": "quickresearch",
+  "productName": "QuickResearch",
+  "description": "本地优先的办公调研 Agent",
+  "author": "QuickResearch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.mjs",
+  "scripts": {
+    "test": "node tests/unit.mjs",
+    "validate": "node src/validate_browser_poc.mjs",
+    "validate:llm": "node src/validate_llm_synthesis.mjs",
+    "build": "node src/build_outputs.mjs --input data/browser-evidence.json --output-dir outputs/browser-poc",
+    "poc": "npm run validate && npm run validate:llm && npm run build",
+    "desktop": "electron desktop/main.mjs",
+    "desktop:smoke": "electron desktop/main.mjs --smoke-test",
+    "package:mac": "electron-builder --mac dir --arm64 && codesign --force --deep --sign - release/mac-arm64/QuickResearch.app",
+    "package:mac:signed": "electron-builder --mac dir --arm64",
+    "release:zip": "npm run package:mac && node scripts/package_release.mjs",
+    "release:zip:signed": "npm run package:mac:signed && node scripts/package_release.mjs",
+    "verify:mac": "node scripts/verify_signing.mjs"
+  },
+  "dependencies": {
+    "exceljs": "3.10.0",
+    "playwright-core": "^1.55.0"
+  },
+  "devDependencies": {
+    "electron": "^44.4.3",
+    "electron-builder": "^26.15.3"
+  },
+  "overrides": {
+    "uuid": "11.1.1"
+  },
+  "build": {
+    "appId": "com.quickresearch.app",
+    "productName": "QuickResearch",
+    "asar": true,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "desktop/**/*",
+      "src/**/*",
+      "config/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/QuickResearch-v3.icns",
+      "target": ["dir"]
+    }
+  }
+}

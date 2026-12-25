@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>QuickResearch</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <img src="app-icon.png" alt="" />
+          <div><strong>QuickResearch</strong><span>本地办公调研</span></div>
+        </div>
+        <div class="topbar-actions">
+          <button id="openTasks" class="tasks-nav" type="button">任务 <span id="taskBadge" class="task-badge hidden">0</span></button>
+          <span id="modelStatus" class="privacy-pill"><i></i>规则模式</span>
+          <button id="openSettings" class="settings-btn" type="button" aria-label="打开模型设置">⚙ 设置</button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <!-- 首页：输入即用 -->
+        <section id="homeView" class="home-view">
+          <div class="welcome-copy">
+            <span class="eyebrow">QUICKRESEARCH AGENT</span>
+            <h1>今天想完成什么？</h1>
+            <p>输入主题或要比较的产品，Agent 会自动搜索公开网页、核对证据，生成带来源的 Excel 对比表和分析报告。</p>
+          </div>
+
+          <div class="composer">
+            <label class="sr-only" for="taskPrompt">告诉 Agent 你想完成什么</label>
+            <textarea id="taskPrompt" placeholder="例如：调研 Kimi Work、豆包工作、WorkBuddy、千问办公，比较网页操作、表格、报告与定时任务能力，生成带来源的 Excel 和分析报告。"></textarea>
+            <div class="composer-footer">
+              <span class="safety-note"><i></i>只访问你勾选的公开网页 · 成果保存在本地</span>
+              <button id="runTask" class="primary-button" type="button"><span>开始执行</span><i>↑</i></button>
+            </div>
+          </div>
+
+          <div class="quick-actions">
+            <button type="button" data-prompt="调研指定行业的主要产品，生成带来源的竞品分析报告和 Excel 对比表。"><span class="quick-icon blue">⌕</span><span><strong>竞品调研</strong><small>搜索、核对并形成报告</small></span></button>
+            <button type="button" data-prompt="读取公开数据并整理成结构清晰的 Excel，给出关键结论。"><span class="quick-icon cyan">▦</span><span><strong>数据整理</strong><small>生成可编辑 Excel</small></span></button>
+            <button type="button" data-prompt="汇总公开资料，输出一份结构化办公简报。"><span class="quick-icon mint">≡</span><span><strong>办公简报</strong><small>提炼重点与行动项</small></span></button>
+          </div>
+        </section>
+
+        <!-- 任务工作台：后台多任务 -->
+        <section id="tasksView" class="tasks-view hidden">
+          <div class="tasks-head">
+            <div>
+              <span class="eyebrow">WORKSPACE</span>
+              <h1>任务工作台</h1>
+              <p>任务在后台运行，你可以回到首页继续发起新任务，成果完成后在这里直接打开。</p>
+            </div>
+            <button id="backToHome" class="primary-button" type="button"><span>＋ 发起新任务</span><i>↑</i></button>
+          </div>
+          <div id="taskList" class="task-list"></div>
+          <div id="tasksEmpty" class="tasks-empty">
+            <div class="empty-visual"><span></span><span></span><span></span></div>
+            <strong>还没有任务</strong>
+            <small>回到首页输入一个主题，Agent 会在后台执行并交付成果。</small>
+            <button id="startFirstTask" class="secondary-button" type="button">去发起任务</button>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+
+    <div id="approvalModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="approvalTitle">
+      <div class="modal-card source-modal">
+        <div class="permission-icon">⌕</div>
+        <span class="eyebrow">来源确认</span>
+        <h2 id="approvalTitle">正在查找候选来源…</h2>
+        <p id="sourceHint">Agent 会把精简后的研究关键词发送给 Bing 搜索。找到候选网页后，由你确认哪些页面可以访问。</p>
+        <div id="sourceDiscovery" class="source-discovery loading-state"><span></span><strong>正在搜索公开网页</strong><small>不会访问你的浏览历史或登录状态</small></div>
+        <div class="permission-note"><i>✓</i><span>只采集你勾选的页面，不执行提交、购买或发送</span></div>
+        <div class="modal-actions">
+          <button id="cancelApproval" class="secondary-button" type="button">取消</button>
+          <button id="confirmApproval" class="primary-button modal-primary" type="button" disabled>确认来源并开始</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <form id="settingsForm" class="modal-card settings-modal">
+        <div class="permission-icon">✦</div>
+        <span class="eyebrow">模型设置</span>
+        <h2 id="settingsTitle">连接兼容模型接口</h2>
+        <p>支持采用 OpenAI Chat Completions 格式的 DeepSeek、Kimi、千问等接口。API Key 使用 macOS 钥匙串加密，不会显示回来或写入研究成果。</p>
+        <label class="field-label" for="baseUrl">Base URL</label>
+        <input id="baseUrl" class="text-field" type="url" required placeholder="https://api.deepseek.com/v1" />
+        <label class="field-label" for="modelName">模型名</label>
+        <input id="modelName" class="text-field" type="text" required placeholder="deepseek-chat" />
+        <label class="field-label" for="apiKey">API Key</label>
+        <input id="apiKey" class="text-field" type="password" autocomplete="off" placeholder="已保存时可留空" />
+        <div id="settingsStatus" class="settings-status">尚未配置</div>
+        <div class="modal-actions">
+          <button id="closeSettings" class="secondary-button" type="button">取消</button>
+          <button id="testSettings" class="secondary-button" type="button">测试已保存配置</button>
+          <button class="primary-button modal-primary" type="submit">保存配置</button>
+        </div>
+      </form>
+    </div>
+    <script src="renderer.js"></script>
+  </body>
+</html>
